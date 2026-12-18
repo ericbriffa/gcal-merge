@@ -32,6 +32,7 @@ function getConfiguration() {
     sourceCalIds: sourceCalIds,
     sourceColors: sourceColors,
     personalCalendar: personalCalendar,
+    // allDayLookbackDays: 7, // Optional. Use 0 to start with today's date.
     teamCalId: teamCalId
   };
 }
@@ -82,6 +83,10 @@ function validateConfiguration() {
       checkColor(color, 'Source color ' + (index + 1));
     });
   }
+  var allDayLookbackDays = config.allDayLookbackDays === undefined ? 7 : config.allDayLookbackDays;
+  if (!Number.isSafeInteger(allDayLookbackDays) || allDayLookbackDays < 0) {
+    errors.push('allDayLookbackDays must be a non-negative integer.');
+  }
   var personal = config.personalCalendar;
   if (!personal || typeof personal.enabled !== 'boolean') {
     errors.push('personalCalendar.enabled must be true or false.');
@@ -111,7 +116,10 @@ function validateConfiguration() {
   var dateFormat = 'yyyy-MM-dd';
   var today = Utilities.formatDate(timedStart, destination.calendar.getTimeZone(), dateFormat);
   var firstDay = new Date(today + 'T00:00:00Z');
-  firstDay.setUTCDate(firstDay.getUTCDate() - 7);
+  firstDay.setUTCDate(firstDay.getUTCDate() - allDayLookbackDays);
+  if (!(firstDay.getUTCFullYear() >= 1)) {
+    throw new Error('allDayLookbackDays is too large to calculate the first date.');
+  }
   var afterLastDay = new Date(today + 'T00:00:00Z');
   afterLastDay.setUTCDate(afterLastDay.getUTCDate() + 91);
   var scriptTimeZone = Session.getScriptTimeZone();
