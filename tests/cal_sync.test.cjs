@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const script = fs.readFileSync(path.join(__dirname, '..', 'cal_sync.js'), 'utf8');
 
-function setup() {
+function setup(now = '2026-11-01T12:00:00Z') {
   const writes = [];
   const reads = [];
   const logs = [];
@@ -15,7 +15,7 @@ function setup() {
     return {
       getTitle: () => title,
       getStartTime: () => instant,
-      getEndTime: () => new Date('2026-11-01T13:00:00Z'),
+      getEndTime: () => new Date(instant.getTime() + 60 * 60 * 1000),
       isAllDayEvent: () => allDay,
       getAllDayStartDate: () => new Date('2026-11-01T00:00:00Z'),
       getAllDayEndDate: () => new Date('2026-11-02T00:00:00Z'),
@@ -27,15 +27,42 @@ function setup() {
       deleteEvent: () => writes.push('delete')
     };
   }
+  function allDayEvent(title, firstDay, endDay, offsetHours, description = '') {
+    const startDate = new Date(firstDay + 'T00:00:00Z');
+    const endDate = new Date(endDay + 'T00:00:00Z');
+    const midnightOffset = offsetHours * 60 * 60 * 1000;
+    return {
+      ...event(title, description, true),
+      getAllDayStartDate: () => startDate,
+      getAllDayEndDate: () => endDate,
+      getStartTime: () => new Date(startDate.getTime() - midnightOffset),
+      getEndTime: () => new Date(endDate.getTime() - midnightOffset)
+    };
+  }
   function calendar(id, primary = false) {
     const result = {
       events: [],
+      name: id,
+      timeZone: 'UTC',
+      offsetHours: 0,
       getId: () => id,
+      getName() { return this.name; },
+      getTimeZone() { return this.timeZone; },
       isMyPrimaryCalendar: () => primary,
-      getEvents() { reads.push(id); return [...this.events]; },
+      getEvents(start, end) {
+        reads.push(id);
+        return this.events.filter(event => event.getStartTime() < end && event.getEndTime() > start);
+      },
       createEvent(title, start, end, options) {
         writes.push(title);
-        const result = event(title, options.description);
+        const result = event(title, options.description, false, start);
+        this.events.push(result);
+        return result;
+      },
+      createAllDayEvent(title, start, end, options) {
+        writes.push(title);
+        const result = allDayEvent(title, start.toISOString().slice(0, 10),
+          end.toISOString().slice(0, 10), this.offsetHours, options.description);
         this.events.push(result);
         return result;
       }
@@ -54,6 +81,23 @@ function setup() {
     personalCalendar: {enabled: false, color: '10', titleKeywords: ['OOO', 'VACATION']}
   };
   const context = vm.createContext({
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+    },
+    Session: {getScriptTimeZone: () => 'UTC'},
+    Utilities: {
+      formatDate(date, timeZone, format) {
+        assert.equal(format, 'yyyy-MM-dd');
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(date);
+      },
+      parseDate(date, timeZone, format) {
+        assert.equal(timeZone, 'UTC');
+        assert.equal(format, 'yyyy-MM-dd');
+        return new Date(date + 'T00:00:00Z');
+      }
+    },
     Logger: {log(message) { logs.push(message); }},
     CalendarApp: {
       EventColor: {GREEN: '10', RED: '11', BLUE: '9'},
@@ -63,14 +107,22 @@ function setup() {
   });
   vm.runInContext(script, context);
   context.getConfiguration = () => config;
-  return {config, context, calendars, reads, writes, logs, event};
+  return {config, context, calendars, reads, writes, logs, event, allDayEvent};
 }
 
 test('validation is read-only and leaves the disabled default calendar unread', () => {
   const s = setup();
+  s.calendars.get('source-1').name = 'On Call';
+  s.calendars.get('source-2').name = 'Team Time Off';
+  s.calendars.get('source-2').events = [s.event('Time off')];
   s.context.validateConfiguration();
   assert.deepEqual(s.writes, []);
   assert.deepEqual(s.reads, ['destination', 'source-1', 'source-2']);
+  assert.deepEqual(s.logs, [
+    'Source 1 (On Call): 0 events in the sync window.',
+    'Source 2 (Team Time Off): 1 events in the sync window.',
+    'Validation passed. Calendar checks complete.'
+  ]);
 });
 
 const invalidSettings = [
@@ -84,7 +136,10 @@ const invalidSettings = [
   ['missing source color', s => s.config.sourceColors.pop(), /exactly one color/],
   ['invalid color', s => s.config.sourceColors[0] = 'chartreuse', /EventColor/],
   ['nonboolean enable flag', s => s.config.personalCalendar.enabled = 'false', /true or false/],
-  ['invalid keyword', s => s.config.personalCalendar.titleKeywords = [123], /array of strings/]
+  ['invalid keyword', s => s.config.personalCalendar.titleKeywords = [123], /array of strings/],
+  ['negative lookback', s => s.config.allDayLookbackDays = -1, /non-negative integer/],
+  ['fractional lookback', s => s.config.allDayLookbackDays = 0.5, /non-negative integer/],
+  ['string lookback', s => s.config.allDayLookbackDays = '7', /non-negative integer/]
 ];
 for (const [name, change, message] of invalidSettings) {
   test('rejects ' + name + ' before any calendar access or writes', () => {
@@ -144,6 +199,68 @@ test('all-day matching ignores differing midnight timestamps', () => {
   const b = s.event('Time off', '', true, new Date('2026-11-01T07:00:00Z'));
   assert.equal(s.context.eventsMatch(a, b), true);
 });
+
+test('cleanup preserves a copy after the source calendar has reached the next day', () => {
+  const s = setup('2026-12-15T02:24:00Z');
+  s.config.allDayLookbackDays = 0;
+  const destination = s.calendars.get('destination');
+  destination.timeZone = 'America/Los_Angeles';
+  const sourceEvent = s.allDayEvent('Time off', '2026-12-11', '2026-12-15', 0);
+  const copy = s.allDayEvent('Time off', '2026-12-11', '2026-12-15', -8, 'Source: Webcal Sync');
+  copy.color = '10';
+  s.calendars.get('source-1').events = [sourceEvent];
+  destination.events = [copy];
+  const result = s.context.syncTeamCalendar();
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(s.writes, []);
+});
+
+test('copies late all-day imports only within the lookback and does not duplicate them', () => {
+  const s = setup('2026-12-18T02:24:00Z');
+  const destination = s.calendars.get('destination');
+  destination.timeZone = 'America/Los_Angeles';
+  destination.offsetHours = -8;
+  const archived = s.allDayEvent('Older copy', '2026-12-09', '2026-12-10', -8, 'Source: Webcal Sync');
+  destination.events = [archived];
+  s.calendars.get('source-1').events = [
+    s.allDayEvent('Late time off', '2026-12-10', '2026-12-12', 0),
+    s.allDayEvent('Older time off', '2026-12-09', '2026-12-10', 0),
+    s.event('Past shift', '', false, new Date('2026-12-17T10:00:00Z'))
+  ];
+  const first = s.context.syncTeamCalendar();
+  assert.equal(first.created, 1);
+  assert.equal(first.deleted, 0);
+  assert.deepEqual(s.writes, ['Late time off', 'color']);
+  const copy = destination.events[1];
+  assert.equal(copy.getAllDayStartDate().toISOString(), '2026-12-10T00:00:00.000Z');
+  assert.equal(copy.getAllDayEndDate().toISOString(), '2026-12-12T00:00:00.000Z');
+  s.writes.length = 0;
+  s.context.syncTeamCalendar();
+  assert.deepEqual(s.writes, []);
+
+  s.calendars.get('source-1').events = [];
+  assert.equal(s.context.syncTeamCalendar().deleted, 1);
+  assert.deepEqual(s.writes, ['delete']);
+});
+
+for (const [lookback, expected] of [[0, ['Today']], [2, ['Today', 'Two days ago']]]) {
+  test('all-day lookback of ' + lookback + ' sets the earliest date for copying and cleanup', () => {
+    const s = setup('2026-12-17T18:24:00Z');
+    s.config.allDayLookbackDays = lookback;
+    s.calendars.get('source-1').events = [
+      s.allDayEvent('Today', '2026-12-17', '2026-12-18', 0),
+      s.allDayEvent('Two days ago', '2026-12-15', '2026-12-16', 0),
+      s.allDayEvent('Three days ago', '2026-12-14', '2026-12-15', 0)
+    ];
+    s.calendars.get('destination').events = [
+      s.allDayEvent('Older copy', '2026-12-14', '2026-12-15', 0, 'Source: Webcal Sync')
+    ];
+    const result = s.context.syncTeamCalendar();
+    assert.equal(result.created, expected.length);
+    assert.equal(result.deleted, 0);
+    assert.deepEqual(s.writes.filter(write => write !== 'color'), expected);
+  });
+}
 
 
 test('sync logs actual changes after validation and reports a no-op on repeat', () => {
