@@ -97,27 +97,66 @@ function validateConfiguration() {
     throw new Error('Invalid configuration:\n- ' + errors.join('\n- '));
   }
 
-  var start = new Date();
-  var end = new Date();
-  end.setDate(start.getDate() + 90);
-  function readCalendar(id, label) {
-    try {
-      var calendar = CalendarApp.getCalendarById(id);
-      if (!calendar) throw new Error('Calendar not found or not accessible.');
-      return { calendar: calendar, events: calendar.getEvents(start, end) };
-    } catch (error) {
-      throw new Error(label + ' could not be read. Check its Calendar ID and access. ' + error.message);
-    }
-  }
+  var timedStart = new Date();
+  var timedEnd = new Date(timedStart);
+  timedEnd.setDate(timedStart.getDate() + 90);
 
-  var destination = readCalendar(config.teamCalId, 'Destination calendar');
+  var destination = { calendar: getCalendar(config.teamCalId, 'Destination calendar') };
   if (destination.calendar.isMyPrimaryCalendar()) {
     throw new Error('Use a separate destination calendar, not your default calendar.');
   }
+
+  // Use the same dates for all calendars so a source event and its copy
+  // enter and leave the sync window together, even across time zones.
+  var dateFormat = 'yyyy-MM-dd';
+  var today = Utilities.formatDate(timedStart, destination.calendar.getTimeZone(), dateFormat);
+  var firstDay = new Date(today + 'T00:00:00Z');
+  firstDay.setUTCDate(firstDay.getUTCDate() - 7);
+  var afterLastDay = new Date(today + 'T00:00:00Z');
+  afterLastDay.setUTCDate(afterLastDay.getUTCDate() + 91);
+  var scriptTimeZone = Session.getScriptTimeZone();
+  var allDayStart = Utilities.parseDate(firstDay.toISOString().slice(0, 10), scriptTimeZone, dateFormat);
+  var allDayEnd = Utilities.parseDate(afterLastDay.toISOString().slice(0, 10), scriptTimeZone, dateFormat);
+
+  // Pad the read by a day on either side of the UTC date boundaries to
+  // cover local midnights in every calendar. Filter before matching or cleanup.
+  var dayMs = 24 * 60 * 60 * 1000;
+  var readStart = new Date(Math.min(timedStart.getTime(), firstDay.getTime() - dayMs));
+  var readEnd = new Date(Math.max(timedEnd.getTime(), afterLastDay.getTime() + dayMs));
+  function readEvents(calendar, label) {
+    var events;
+    try {
+      events = calendar.getEvents(readStart, readEnd);
+    } catch (error) {
+      throw calendarReadError(label, error);
+    }
+    return events.filter(function(event) {
+      if (event.isAllDayEvent()) {
+        return event.getAllDayStartDate() < allDayEnd && event.getAllDayEndDate() > allDayStart;
+      }
+      return event.getStartTime() < timedEnd && event.getEndTime() > timedStart;
+    });
+  }
+
+  function getCalendar(id, label) {
+    try {
+      var calendar = CalendarApp.getCalendarById(id);
+      if (!calendar) throw new Error('Calendar not found or not accessible.');
+      return calendar;
+    } catch (error) {
+      throw calendarReadError(label, error);
+    }
+  }
+
+  function calendarReadError(label, error) {
+    return new Error(label + ' could not be read. Check its Calendar ID and access. ' + error.message);
+  }
+  destination.events = readEvents(destination.calendar, 'Destination calendar');
   var sourceIds = [];
   var sources = config.sourceCalIds.map(function(id, index) {
-    var source = readCalendar(id, 'Source calendar ' + (index + 1));
-    var resolvedId = source.calendar.getId();
+    var label = 'Source calendar ' + (index + 1);
+    var calendar = getCalendar(id, label);
+    var resolvedId = calendar.getId();
     if (resolvedId === destination.calendar.getId()) {
       throw new Error('The destination calendar must not also be a source.');
     }
@@ -125,14 +164,15 @@ function validateConfiguration() {
       throw new Error('Multiple source settings resolve to the same calendar.');
     }
     sourceIds.push(resolvedId);
-    Logger.log('Source ' + (index + 1) + ': ' + source.events.length + ' events in the next 90 days.');
-    return source;
+    var events = readEvents(calendar, label);
+    Logger.log(label + ': ' + events.length + ' events in the sync window.');
+    return { calendar: calendar, events: events };
   });
   var defaultEvents = [];
   if (personal.enabled) {
     var defaultCalendar = CalendarApp.getDefaultCalendar();
     if (!defaultCalendar) throw new Error('Default calendar is not accessible.');
-    defaultEvents = defaultCalendar.getEvents(start, end);
+    defaultEvents = readEvents(defaultCalendar, 'Default calendar');
   }
   Logger.log('Validation passed. Calendar checks complete.');
   return { config: config, destination: destination, sources: sources, defaultEvents: defaultEvents };
