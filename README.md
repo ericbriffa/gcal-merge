@@ -11,7 +11,7 @@ The diagram shows an example with three sources. You can add or remove source ca
 ## What it does
 
 - Copies events from multiple source calendars into a separate destination calendar.
-- Looks ahead 90 days on each run and checks the previous seven dates for late all-day imports.
+- Looks ahead 90 days on each run and checks a configurable number of previous dates for late all-day imports (seven by default).
 - Assigns an event color for each source calendar.
 - Preserves all-day and timed events, including multi-day absences.
 - Matches all-day dates across calendars with different time zones.
@@ -146,7 +146,9 @@ An event matches when its title and type agree, plus:
 - **All-day events:** the same start date, independent of each calendar's time zone.
 - **Timed events:** the same start timestamp.
 
-The script creates missing copies and removes marked destination events that no longer match any source event in the current window. For all-day events, every calendar uses the same dates, based on today in the destination calendar's time zone. The window includes the previous seven dates, today, and the next 90 dates. Timed events use the run time and a 90-day lookahead.
+The script creates missing copies and removes marked destination events that no longer match any source event in the current window. For all-day events, every calendar uses the same dates, based on today in the destination calendar's time zone. The window includes today, the next 90 dates, and the previous seven dates by default. Timed events use the run time and a 90-day lookahead.
+
+To change the lookback, add `allDayLookbackDays` to the object returned by `getConfiguration()`. Use a non-negative whole number. Set it to `0` to start with today's date and still include all-day events that overlap today.
 
 If a source calendar cannot be accessed, execution stops before cleanup. A readable feed that temporarily returns no events is still treated as empty and can cause its managed copies to be removed.
 
