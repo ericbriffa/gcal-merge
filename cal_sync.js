@@ -173,7 +173,8 @@ function validateConfiguration() {
     }
     sourceIds.push(resolvedId);
     var events = readEvents(calendar, label);
-    Logger.log(label + ': ' + events.length + ' events in the sync window.');
+    Logger.log('Source ' + (index + 1) + ' (' + calendar.getName() + '): ' +
+      events.length + ' events in the sync window.');
     return { calendar: calendar, events: events };
   });
   var defaultEvents = [];
