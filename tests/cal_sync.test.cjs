@@ -42,9 +42,11 @@ function setup(now = '2026-11-01T12:00:00Z') {
   function calendar(id, primary = false) {
     const result = {
       events: [],
+      name: id,
       timeZone: 'UTC',
       offsetHours: 0,
       getId: () => id,
+      getName() { return this.name; },
       getTimeZone() { return this.timeZone; },
       isMyPrimaryCalendar: () => primary,
       getEvents(start, end) {
@@ -110,9 +112,17 @@ function setup(now = '2026-11-01T12:00:00Z') {
 
 test('validation is read-only and leaves the disabled default calendar unread', () => {
   const s = setup();
+  s.calendars.get('source-1').name = 'On Call';
+  s.calendars.get('source-2').name = 'Team Time Off';
+  s.calendars.get('source-2').events = [s.event('Time off')];
   s.context.validateConfiguration();
   assert.deepEqual(s.writes, []);
   assert.deepEqual(s.reads, ['destination', 'source-1', 'source-2']);
+  assert.deepEqual(s.logs, [
+    'Source 1 (On Call): 0 events in the sync window.',
+    'Source 2 (Team Time Off): 1 events in the sync window.',
+    'Validation passed. Calendar checks complete.'
+  ]);
 });
 
 const invalidSettings = [
