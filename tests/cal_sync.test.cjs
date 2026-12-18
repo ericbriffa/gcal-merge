@@ -126,7 +126,10 @@ const invalidSettings = [
   ['missing source color', s => s.config.sourceColors.pop(), /exactly one color/],
   ['invalid color', s => s.config.sourceColors[0] = 'chartreuse', /EventColor/],
   ['nonboolean enable flag', s => s.config.personalCalendar.enabled = 'false', /true or false/],
-  ['invalid keyword', s => s.config.personalCalendar.titleKeywords = [123], /array of strings/]
+  ['invalid keyword', s => s.config.personalCalendar.titleKeywords = [123], /array of strings/],
+  ['negative lookback', s => s.config.allDayLookbackDays = -1, /non-negative integer/],
+  ['fractional lookback', s => s.config.allDayLookbackDays = 0.5, /non-negative integer/],
+  ['string lookback', s => s.config.allDayLookbackDays = '7', /non-negative integer/]
 ];
 for (const [name, change, message] of invalidSettings) {
   test('rejects ' + name + ' before any calendar access or writes', () => {
@@ -189,6 +192,7 @@ test('all-day matching ignores differing midnight timestamps', () => {
 
 test('cleanup preserves a copy after the source calendar has reached the next day', () => {
   const s = setup('2026-12-15T02:24:00Z');
+  s.config.allDayLookbackDays = 0;
   const destination = s.calendars.get('destination');
   destination.timeZone = 'America/Los_Angeles';
   const sourceEvent = s.allDayEvent('Time off', '2026-12-11', '2026-12-15', 0);
@@ -228,6 +232,25 @@ test('copies late all-day imports only within the lookback and does not duplicat
   assert.equal(s.context.syncTeamCalendar().deleted, 1);
   assert.deepEqual(s.writes, ['delete']);
 });
+
+for (const [lookback, expected] of [[0, ['Today']], [2, ['Today', 'Two days ago']]]) {
+  test('all-day lookback of ' + lookback + ' sets the earliest date for copying and cleanup', () => {
+    const s = setup('2026-12-17T18:24:00Z');
+    s.config.allDayLookbackDays = lookback;
+    s.calendars.get('source-1').events = [
+      s.allDayEvent('Today', '2026-12-17', '2026-12-18', 0),
+      s.allDayEvent('Two days ago', '2026-12-15', '2026-12-16', 0),
+      s.allDayEvent('Three days ago', '2026-12-14', '2026-12-15', 0)
+    ];
+    s.calendars.get('destination').events = [
+      s.allDayEvent('Older copy', '2026-12-14', '2026-12-15', 0, 'Source: Webcal Sync')
+    ];
+    const result = s.context.syncTeamCalendar();
+    assert.equal(result.created, expected.length);
+    assert.equal(result.deleted, 0);
+    assert.deepEqual(s.writes.filter(write => write !== 'color'), expected);
+  });
+}
 
 
 test('sync logs actual changes after validation and reports a no-op on repeat', () => {
